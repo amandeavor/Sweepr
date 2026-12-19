@@ -109,6 +109,45 @@ def test_execute_plan_moves_files_and_undo_restores_them(tmp_path: Path) -> None
     assert not destination.exists()
 
 
+@pytest.mark.parametrize(
+    "name", ["東京 旅行!.txt", "صور العائلة.jpg", "café (été).csv", "🌻 notes.txt"]
+)
+def test_unicode_move_and_undo(tmp_path: Path, name: str) -> None:
+    source = touch(tmp_path / name, "original")
+    category = "Images" if name.endswith(".jpg") else "Documents"
+    destination = tmp_path / category / name
+    plan = create_plan(tmp_path, mode=OrganizeMode.TYPE)
+
+    assert execute_plan(plan, dry_run=False).moved == 1
+    assert destination.read_text(encoding="utf-8") == "original"
+    assert not source.exists()
+
+    assert undo(tmp_path).restored == 1
+    assert source.read_text(encoding="utf-8") == "original"
+    assert not destination.exists()
+
+
+def test_recursive_collision_chain_and_undo(tmp_path: Path) -> None:
+    existing = touch(tmp_path / "Documents" / "data.csv", "keep")
+    sources = {touch(tmp_path / str(i) / "data.csv", str(i)): str(i) for i in range(5)}
+    plan = create_plan(tmp_path, mode=OrganizeMode.TYPE, recursive=True)
+
+    assert {op.destination for op in plan.operations} == {
+        existing.with_name(f"data ({i}).csv") for i in range(1, 6)
+    }
+    assert execute_plan(plan, dry_run=False).moved == 5
+    for op in plan.operations:
+        assert op.destination.read_text(encoding="utf-8") == sources[op.source]
+        assert not op.source.exists()
+    assert existing.read_text(encoding="utf-8") == "keep"
+
+    assert undo(tmp_path).restored == 5
+    for source, content in sources.items():
+        assert source.read_text(encoding="utf-8") == content
+    assert list(existing.parent.iterdir()) == [existing]
+    assert existing.read_text(encoding="utf-8") == "keep"
+
+
 def test_create_date_plan_uses_modified_year_and_month(tmp_path: Path) -> None:
     source = touch(tmp_path / "report.txt")
     modified = datetime(2024, 7, 3, 12, 30).timestamp()
